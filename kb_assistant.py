@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # SPDX-FileCopyrightText: Copyright 2026 胡矿
 # -*- coding: utf-8 -*-
-"""知识库助手 —— 教学用的 RAG（检索增强生成）桌面参考实现。
+"""RagDesk —— 桌面知识库问答应用（RAG，检索增强生成）。
 
 代码按 RAG 六步分节（解析→分块→嵌入→入库→检索→生成），每节前一行注释
 标出第几步。只用 requests、numpy、PySide6；不装 Chroma/FAISS/Milvus——
@@ -23,10 +23,15 @@ from PySide6.QtWidgets import (
 # 集中写在这里，想调什么都在这里调
 # ---------------------------------------------------------------------
 CONFIG = {
-    "chat_model": os.environ.get("AIP_LLM_MODEL", "deepseek-v4-pro"),  # 对话型号
+    # 环境变量取 RAGDESK_ 前缀；同时兼容旧版 AIP_LLM_ 前缀（新名字优先）
+    "chat_model": os.environ.get("RAGDESK_MODEL", os.environ.get(
+        "AIP_LLM_MODEL", "deepseek-v4-pro")),  # 对话型号
     "embedding_model": "text-embedding-3-large",  # 嵌入型号（平台上的）
     "embedding_dimensions": 1536,                 # 只留前 1536 维，省一半存储
-    "base_url": os.environ.get("AIP_LLM_BASE_URL", ""),  # 接口地址
+    "base_url": os.environ.get("RAGDESK_BASE_URL", os.environ.get(
+        "AIP_LLM_BASE_URL", "")),                 # 接口地址
+    "api_key": os.environ.get("RAGDESK_API_KEY", os.environ.get(
+        "AIP_LLM_API_KEY", "")),                  # 密钥（也可由 LLMClient 读）
     "chunk_target": 280,    # 目标每块 280 字左右
     "chunk_overlap": 50,    # 切开处重叠 50 字（约 18%）
     "embed_batch_size": 32, # 一次送一批（32 块）
@@ -157,14 +162,18 @@ def chunk_document(text):
 class LLMClient:
     """OpenAI 兼容接口的极薄封装：对话 + 嵌入。
 
-    - 密钥只从环境变量 AIP_LLM_API_KEY 读，不写进代码、注释、界面。
+    - 密钥只从环境变量读（优先 RAGDESK_API_KEY，兼容旧版 AIP_LLM_API_KEY），
+      不写进代码、注释、界面。
     - 对话和嵌入的每个请求都带 Authorization: Bearer <密钥>。
     - requests.Session 且 trust_env=False：不读系统代理，直连。注意
       trust_env 是 Session 的属性，不是 requests.post() 的参数（那样写
       会直接报 TypeError）。"""
 
     def __init__(self):
-        self.api_key = os.environ.get("AIP_LLM_API_KEY", "")
+        # 密钥优先 RAGDESK_API_KEY，兼容旧版 AIP_LLM_API_KEY；只从环境变量读，
+        # 不写进代码、注释、界面。
+        self.api_key = CONFIG.get("api_key") or os.environ.get(
+            "RAGDESK_API_KEY", "") or os.environ.get("AIP_LLM_API_KEY", "")
         self.base_url = CONFIG["base_url"].rstrip("/"); self.session = requests.Session()
         self.session.trust_env = False
 
@@ -366,8 +375,8 @@ def human_error(exc, where):
     """把异常翻成一句人话，绝不把英文堆栈甩给用户。"""
     text, low = str(exc), str(exc).lower()
     for keys, msg in (
-        (("401", "unauthorized"), "密钥没有生效，请检查环境变量 AIP_LLM_API_KEY。"),
-        (("404",), "接口地址可能不对，请检查环境变量 AIP_LLM_BASE_URL。"),
+        (("401", "unauthorized"), "密钥没有生效，请检查环境变量 RAGDESK_API_KEY。"),
+        (("404",), "接口地址可能不对，请检查环境变量 RAGDESK_BASE_URL。"),
         (("400", "invalid", "not found"), "型号或参数可能不对，请检查型号设置。"),
         (("connection", "timed out", "timeout"), "网络连不上接口，请稍后再试。"),
     ):
@@ -519,7 +528,7 @@ class LeftChunkCard(QFrame):
 
 class MainWindow(QMainWindow):
     def __init__(self):
-        super().__init__(); self.setWindowTitle("知识库助手")
+        super().__init__(); self.setWindowTitle("RagDesk")
         self.resize(1180, 800); self.client = LLMClient()
         # 先建表、再读库——顺序不能反（约束 4）
         self.store = KBStore(CONFIG["db_path"]); self._snapshot = self._make_snapshot()
@@ -528,7 +537,7 @@ class MainWindow(QMainWindow):
         self._refresh_top()
         if not self.client.ready:
             self._append_system("还没配置接口地址或密钥：请设置环境变量"
-                                " AIP_LLM_API_KEY 和 AIP_LLM_BASE_URL。")
+                                " RAGDESK_API_KEY 和 RAGDESK_BASE_URL。")
 
     # ---------- 数据 ----------
     def _make_snapshot(self):
@@ -569,7 +578,7 @@ class MainWindow(QMainWindow):
         top = card()
         top_h = QHBoxLayout(top)
         top_h.setContentsMargins(16, 12, 16, 12)
-        title = QLabel("知识库助手")
+        title = QLabel("RagDesk")
         title.setStyleSheet(label_ss(C_TEXT, 26, "700"))
         model_tag = QLabel(CONFIG["chat_model"])
         model_tag.setStyleSheet(
@@ -715,7 +724,7 @@ class MainWindow(QMainWindow):
     def on_upload(self):
         if not self.client.ready:
             self._append_system("还没配置接口地址或密钥：请设置环境变量"
-                                " AIP_LLM_API_KEY 和 AIP_LLM_BASE_URL。")
+                                " RAGDESK_API_KEY 和 RAGDESK_BASE_URL。")
             return
         path, _ = QFileDialog.getOpenFileName(
             self, "选择文档", "", "Markdown / 文本 (*.md *.txt)")
@@ -761,7 +770,7 @@ class MainWindow(QMainWindow):
             return
         if not self.client.ready:
             self._append_system("还没配置接口地址或密钥：请设置环境变量"
-                                " AIP_LLM_API_KEY 和 AIP_LLM_BASE_URL。")
+                                " RAGDESK_API_KEY 和 RAGDESK_BASE_URL。")
             return
         if self.chunk_count() == 0:
             self._append_system("知识库里还没有内容，先上传一份文档。")
